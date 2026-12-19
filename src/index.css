@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme {
+  --color-obsidian: #101010;
+  --color-charcoal: #171614;
+  --color-surface: #201e1a;
+  --color-gold: #c6a66b;
+  --color-gold-antique: #a88955;
+  --color-ivory: #f5f0e6;
+  --color-muted: #b7b0a4;
+  --color-border-subtle: #39342c;
+
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    background-color: #101010;
+    color: #f5f0e6;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: #101010;
+    color: #f5f0e6;
+  }
+
+  :focus-visible {
+    outline: 2px solid #c6a66b;
+    outline-offset: 2px;
+  }
+}
+
+.font-editorial {
+  font-family: "Cormorant Garamond", Georgia, serif;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth hairline reveal and entrance transitions respecting reduced motion */
+@keyframes fadeRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-rise {
+  animation: fadeRise 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-rise {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* Clean custom dark date picker icon contrast */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.84) sepia(0.24) saturate(0.75) hue-rotate(8deg);
+  cursor: pointer;
+}

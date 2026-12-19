@@ -1,0 +1,6 @@
+{
+  "name": "Soundarya Restaurant & Grand Lodge",
+  "description": "Authentic pure vegetarian dining and a 15-room Grand Lodge in the heart of Chikkamagaluru, Karnataka — featuring live room reservations, digital QR menu, and private owner Control Centre.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

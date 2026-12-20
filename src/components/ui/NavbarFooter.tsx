@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Menu, X, Pencil, Phone, MessageCircle, UtensilsCrossed, BedDouble, MapPin } from 'lucide-react';
+import { Menu, X, Pencil, Phone, MessageCircle, UtensilsCrossed, BedDouble, MapPin, Lock } from 'lucide-react';
 import { buildWhatsAppUrl, type BusinessSettingsRecord, type SupportedLanguage } from '../../shared/types.ts';
 import { getTranslations } from '../../lib/i18n.ts';
 
@@ -90,8 +90,8 @@ export function Navbar({
             <button
               type="button"
               onClick={onOpenQuickEdit}
-              aria-label="Owner Quick Edit"
-              title="Owner Quick Edit"
+              aria-label="Website Settings (PIN Required)"
+              title="Website Settings (PIN Required)"
               className="w-8 h-8 flex items-center justify-center text-[#B7B0A4] hover:text-[#C6A66B] border border-[#39342C] hover:border-[#C6A66B]/60 transition-colors cursor-pointer shrink-0"
             >
               <Pencil className="w-3.5 h-3.5" />
@@ -100,11 +100,11 @@ export function Navbar({
             <button
               type="button"
               onClick={onOpenAdmin}
-              aria-label="Soundarya Control Centre"
-              title="Owner Control Centre"
-              className="w-8 h-8 rounded-full border border-[#C6A66B]/80 bg-[#171614] text-[#C6A66B] hover:bg-[#C6A66B] hover:text-[#101010] text-xs font-serif font-semibold transition-colors flex items-center justify-center cursor-pointer shrink-0"
+              aria-label="Owner Login"
+              title="Owner Login (5-Digit PIN)"
+              className="w-8 h-8 rounded-full border border-[#C6A66B]/80 bg-[#171614] text-[#C6A66B] hover:bg-[#C6A66B] hover:text-[#101010] transition-colors flex items-center justify-center cursor-pointer shrink-0"
             >
-              G
+              <Lock className="w-3.5 h-3.5" />
             </button>
 
             <button
@@ -234,9 +234,8 @@ interface FooterProps {
   onOpenPrivacy: () => void;
 }
 
-export function Footer({ settings, onNavigate, language, onChangeLanguage, onOpenPrivacy }: FooterProps) {
+export function Footer({ settings, onNavigate, language, onOpenPrivacy }: FooterProps) {
   const t = getTranslations(language);
-  const enabledLangs = settings.enabledLanguages?.length ? settings.enabledLanguages : ['en'];
 
   return (
     <footer className="bg-[#171614] border-t border-[#39342C] text-[#F5F0E6] pb-20 lg:pb-0">
@@ -318,27 +317,6 @@ export function Footer({ settings, onNavigate, language, onChangeLanguage, onOpe
               </p>
             </div>
 
-            {enabledLangs.length > 1 && (
-              <div className="pt-3">
-                <p className="text-xs text-[#B7B0A4] mb-2">Language</p>
-                <div className="inline-flex border border-[#39342C] bg-[#101010]">
-                  {enabledLangs.map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => onChangeLanguage(code as SupportedLanguage)}
-                      className={`px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-                        language === code
-                          ? 'bg-[#C6A66B] text-[#101010] font-medium'
-                          : 'text-[#B7B0A4] hover:text-[#F5F0E6]'
-                      }`}
-                    >
-                      {code === 'en' ? 'English' : code === 'kn' ? 'ಕನ್ನಡ' : 'हिन्दी'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </div>
 

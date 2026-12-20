@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { CalendarDays, Trash2, ChevronLeft, ChevronRight } from 'lucide-react';
-import { authFetch } from '../../lib/firebase.ts';
+import { adminFetch } from '../../lib/adminSession.ts';
 import type {
   MediaAssetRecord,
   ReservationRecord,
@@ -72,7 +72,7 @@ export function AdminRoomsTab({
     if (!editingRoom) return;
     setSavingRoom(true);
     try {
-      const res = await authFetch(`/api/admin/rooms/${editingRoom.id}`, {
+      const res = await adminFetch(`/api/admin/rooms/${editingRoom.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           name: roomName.trim(),
@@ -108,7 +108,7 @@ export function AdminRoomsTab({
     }
     setCreatingBlock(true);
     try {
-      const res = await authFetch('/api/admin/room-blocks', {
+      const res = await adminFetch('/api/admin/room-blocks', {
         method: 'POST',
         body: JSON.stringify({
           roomId: Number(blockRoomId),
@@ -137,7 +137,7 @@ export function AdminRoomsTab({
 
   async function handleRemoveBlock(id: number) {
     try {
-      const res = await authFetch(`/api/admin/room-blocks/${id}`, { method: 'DELETE' });
+      const res = await adminFetch(`/api/admin/room-blocks/${id}`, { method: 'DELETE' });
       if (!res.ok) {
         onNotify('Could not remove block.', 'err');
         return;

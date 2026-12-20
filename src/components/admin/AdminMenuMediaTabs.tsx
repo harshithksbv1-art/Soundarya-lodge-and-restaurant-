@@ -1,6 +1,6 @@
 import { useState, useEffect, type FormEvent, type ChangeEvent } from 'react';
 import { Download, Plus, QrCode, Trash2, Upload } from 'lucide-react';
-import { authFetch } from '../../lib/firebase.ts';
+import { adminFetch } from '../../lib/adminSession.ts';
 import type {
   MediaAssetRecord,
   MenuCategoryRecord,
@@ -45,7 +45,7 @@ export function AdminMenuTab({
     if (!name.trim()) return;
     setSaving(true);
     try {
-      const res = await authFetch('/api/admin/menu', {
+      const res = await adminFetch('/api/admin/menu', {
         method: 'POST',
         body: JSON.stringify({
           categoryId: Number(categoryId),
@@ -79,7 +79,7 @@ export function AdminMenuTab({
 
   async function toggleField(item: MenuItemRecord, field: 'isPublished' | 'isAvailable') {
     try {
-      const res = await authFetch(`/api/admin/menu/${item.id}`, {
+      const res = await adminFetch(`/api/admin/menu/${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ [field]: !item[field], mode: 'publish' }),
       });
@@ -96,7 +96,7 @@ export function AdminMenuTab({
 
   async function deleteDish(item: MenuItemRecord) {
     try {
-      const res = await authFetch(`/api/admin/menu/${item.id}`, { method: 'DELETE' });
+      const res = await adminFetch(`/api/admin/menu/${item.id}`, { method: 'DELETE' });
       if (!res.ok) {
         onNotify('Delete failed.', 'err');
         return;
@@ -331,7 +331,7 @@ export function AdminMediaTab({ assets, onRefresh, onNotify }: AdminMediaTabProp
     }
     setUploading(true);
     try {
-      const res = await authFetch('/api/admin/media', {
+      const res = await adminFetch('/api/admin/media', {
         method: 'POST',
         body: JSON.stringify({
           category,
@@ -361,7 +361,7 @@ export function AdminMediaTab({ assets, onRefresh, onNotify }: AdminMediaTabProp
 
   async function handleDelete(id: number) {
     try {
-      const res = await authFetch(`/api/admin/media/${id}`, { method: 'DELETE' });
+      const res = await adminFetch(`/api/admin/media/${id}`, { method: 'DELETE' });
       if (!res.ok) {
         onNotify('Delete failed.', 'err');
         return;

@@ -211,14 +211,10 @@ export interface PublicSitePayload {
 
 export interface AdminSessionStatus {
   authenticated: boolean;
-  email: string | null;
-  uid: string | null;
-  role: string | null;
   displayName: string;
-  isOwnerClaimed: boolean;
-  isAuthorizedAdmin: boolean;
-  canClaimOwner: boolean;
-  pinEnabled: boolean;
+  pinConfigured: boolean;
+  usingEnvPin: boolean;
+  canSetupPin: boolean;
   pinLockedUntil: string | null;
 }
 

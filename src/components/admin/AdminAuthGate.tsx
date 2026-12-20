@@ -1,110 +1,109 @@
 import { useState, type FormEvent } from 'react';
-import { ShieldCheck, Lock, LogOut, AlertCircle, X } from 'lucide-react';
-import { authFetch, logOut, signInWithGoogle } from '../../lib/firebase.ts';
+import { Lock, AlertCircle, X } from 'lucide-react';
+import { setAdminToken } from '../../lib/adminSession.ts';
 import type { AdminSessionStatus } from '../../shared/types.ts';
 
 interface AdminAuthGateProps {
   status: AdminSessionStatus;
-  pinVerified: boolean;
-  onRefreshStatus: () => Promise<void>;
-  onPinVerified: () => void;
+  targetLabel?: string;
+  onAuthenticated: () => Promise<void>;
   onClose?: () => void;
 }
 
 export function AdminAuthGate({
   status,
-  pinVerified,
-  onRefreshStatus,
-  onPinVerified,
+  targetLabel,
+  onAuthenticated,
   onClose,
 }: AdminAuthGateProps) {
-  const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [adminLabel, setAdminLabel] = useState('SOUNDARYA ADMIN');
-  const [setupPin, setSetupPin] = useState('');
-  const [claiming, setClaiming] = useState(false);
+  const [busy, setBusy] = useState(false);
 
+  // Login state
   const [pinInput, setPinInput] = useState('');
-  const [verifyingPin, setVerifyingPin] = useState(false);
 
-  async function handleGoogleSignIn() {
-    setError(null);
-    setSigningIn(true);
-    try {
-      await signInWithGoogle();
-      await onRefreshStatus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in was cancelled or failed.');
-    } finally {
-      setSigningIn(false);
-    }
-  }
+  // First-time setup state
+  const [adminLabel, setAdminLabel] = useState('SOUNDARYA ADMIN');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
 
-  async function handleClaimOwner(e: FormEvent) {
+  async function handleLoginPin(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (setupPin && !/^\d{5}$/.test(setupPin)) {
-      setError('Optional secondary PIN must be exactly 5 digits.');
+    const cleaned = pinInput.trim();
+    if (!/^\d{5}$/.test(cleaned)) {
+      setError('Enter your 5-digit PIN.');
       return;
     }
-    setClaiming(true);
+    setBusy(true);
     try {
-      const res = await authFetch('/api/auth/claim-owner', {
+      const res = await fetch('/api/auth/login-pin', {
         method: 'POST',
-        body: JSON.stringify({
-          adminDisplayName: adminLabel.trim().toUpperCase(),
-          optionalPin: setupPin.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Owner setup failed.');
-        return;
-      }
-      await onRefreshStatus();
-      onPinVerified();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to complete setup.');
-    } finally {
-      setClaiming(false);
-    }
-  }
-
-  async function handleVerifyPin(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (!/^\d{5}$/.test(pinInput.trim())) {
-      setError('Enter your 5-digit secondary security PIN.');
-      return;
-    }
-    setVerifyingPin(true);
-    try {
-      const res = await authFetch('/api/admin/security/verify-pin', {
-        method: 'POST',
-        body: JSON.stringify({ pin: pinInput.trim() }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: cleaned }),
       });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Incorrect PIN.');
         return;
       }
-      onPinVerified();
+      setAdminToken(data.token);
+      setPinInput('');
+      await onAuthenticated();
     } catch {
-      setError('Unable to verify PIN right now.');
+      setError('Unable to verify PIN right now. Please try again.');
     } finally {
-      setVerifyingPin(false);
+      setBusy(false);
     }
   }
 
+  async function handleSetupPin(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const cleaned = newPin.trim();
+    if (!/^\d{5}$/.test(cleaned)) {
+      setError('Your PIN must be exactly 5 numbers.');
+      return;
+    }
+    if (cleaned !== confirmPin.trim()) {
+      setError('The two PINs do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/setup-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminDisplayName: adminLabel.trim().toUpperCase() || 'SOUNDARYA ADMIN',
+          pin: cleaned,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Could not save your PIN.');
+        return;
+      }
+      setAdminToken(data.token);
+      await onAuthenticated();
+    } catch {
+      setError('Unable to save your PIN right now. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const isSetup = status.canSetupPin;
+
   return (
     <div className="min-h-screen bg-[#101010] text-[#F5F0E6] flex items-center justify-center p-5">
-      <div className="w-full max-w-md bg-[#171614] border border-[#39342C] p-8 sm:p-10 space-y-7 relative">
+      <div className="w-full max-w-sm bg-[#171614] border border-[#39342C] p-8 space-y-6 relative">
         {onClose && (
           <button
             type="button"
             onClick={onClose}
             aria-label="Return to website"
-            className="absolute top-5 right-5 w-8 h-8 flex items-center justify-center text-[#B7B0A4] hover:text-[#F5F0E6] cursor-pointer"
+            className="absolute top-4 right-4 w-8 h-8 flex items-center justify-center text-[#B7B0A4] hover:text-[#F5F0E6] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -112,11 +111,15 @@ export function AdminAuthGate({
 
         <div className="space-y-2 text-center">
           <div className="w-11 h-11 rounded-full border border-[#C6A66B]/70 bg-[#101010] text-[#C6A66B] flex items-center justify-center mx-auto font-editorial text-xl">
-            G
+            <Lock className="w-5 h-5" />
           </div>
-          <h1 className="font-editorial text-3xl text-[#F5F0E6]">Soundarya Control Centre</h1>
+          <h1 className="font-editorial text-3xl text-[#F5F0E6]">Owner Access</h1>
           <p className="text-xs text-[#B7B0A4]">
-            Protected owner administration · Server-verified authentication
+            {isSetup
+              ? 'Create your 5-digit PIN once to lock your website settings & dashboard.'
+              : targetLabel
+                ? `Enter your 5-digit PIN to access ${targetLabel}.`
+                : 'Enter your 5-digit PIN to manage bookings, rooms & menu.'}
           </p>
         </div>
 
@@ -127,40 +130,15 @@ export function AdminAuthGate({
           </div>
         )}
 
-        {!status.authenticated && (
-          <div className="space-y-4">
-            <p className="text-xs text-[#B7B0A4] text-center leading-relaxed">
-              Sign in with your authorized owner Google account to access reservations, room operations, menu management, and business analytics.
-            </p>
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={signingIn}
-              className="w-full py-3.5 bg-[#C6A66B] text-[#101010] text-sm font-medium hover:bg-[#d6b981] transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              {signingIn ? 'Opening Sign-In…' : 'Sign In with Google'}
-            </button>
-          </div>
-        )}
-
-        {status.authenticated && status.canClaimOwner && (
-          <form onSubmit={handleClaimOwner} className="space-y-4">
-            <div className="p-3 bg-[#101010] border border-[#C6A66B]/40 text-xs text-[#B7B0A4] space-y-1">
-              <p className="text-[#C6A66B] font-medium flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4" />
-                One-Time Owner Initialization
-              </p>
-              <p>Signed in as {status.email}. Claim ownership once to lock this Control Centre to your account.</p>
-            </div>
-
+        {isSetup ? (
+          <form onSubmit={handleSetupPin} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="owner-label" className="text-xs text-[#B7B0A4]">
-                Administrator Name (auto-uppercase)
+                Admin Name (optional)
               </label>
               <input
                 id="owner-label"
                 type="text"
-                required
                 value={adminLabel}
                 onChange={(e) => setAdminLabel(e.target.value.toUpperCase())}
                 className="w-full h-11 px-3 bg-[#101010] border border-[#39342C] text-sm font-mono uppercase text-[#F5F0E6] focus:border-[#C6A66B] outline-none"
@@ -168,88 +146,67 @@ export function AdminAuthGate({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="owner-pin" className="text-xs text-[#B7B0A4]">
-                Optional 5-Digit Secondary PIN (added lock inside your session)
+              <label htmlFor="setup-pin" className="text-xs text-[#B7B0A4]">
+                Choose a 5-Digit PIN
               </label>
               <input
-                id="owner-pin"
+                id="setup-pin"
+                type="password"
+                inputMode="numeric"
+                autoFocus
+                maxLength={5}
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                placeholder="•••••"
+                className="w-full h-12 px-4 text-center bg-[#101010] border border-[#39342C] text-xl font-mono tracking-[0.5em] text-[#F5F0E6] focus:border-[#C6A66B] outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="confirm-pin" className="text-xs text-[#B7B0A4]">
+                Confirm 5-Digit PIN
+              </label>
+              <input
+                id="confirm-pin"
                 type="password"
                 inputMode="numeric"
                 maxLength={5}
-                value={setupPin}
-                onChange={(e) => setSetupPin(e.target.value.replace(/\D/g, '').slice(0, 5))}
-                placeholder="Optional (e.g. 5 digits)"
-                className="w-full h-11 px-3 bg-[#101010] border border-[#39342C] text-sm font-mono tracking-[0.3em] text-[#F5F0E6] focus:border-[#C6A66B] outline-none"
+                value={confirmPin}
+                onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                placeholder="•••••"
+                className="w-full h-12 px-4 text-center bg-[#101010] border border-[#39342C] text-xl font-mono tracking-[0.5em] text-[#F5F0E6] focus:border-[#C6A66B] outline-none"
               />
             </div>
 
             <button
               type="submit"
-              disabled={claiming}
-              className="w-full py-3.5 bg-[#C6A66B] text-[#101010] text-sm font-medium hover:bg-[#d6b981] transition-colors cursor-pointer"
+              disabled={busy}
+              className="w-full py-3.5 bg-[#C6A66B] text-[#101010] text-sm font-medium hover:bg-[#d6b981] transition-colors disabled:opacity-60 cursor-pointer"
             >
-              {claiming ? 'Initializing…' : 'Complete Owner Setup'}
+              {busy ? 'Saving…' : 'Save PIN & Open Dashboard'}
             </button>
           </form>
-        )}
-
-        {status.authenticated && status.isAuthorizedAdmin && status.pinEnabled && !pinVerified && (
-          <form onSubmit={handleVerifyPin} className="space-y-4">
-            <div className="text-center space-y-1">
-              <Lock className="w-5 h-5 text-[#C6A66B] mx-auto" />
-              <p className="text-xs text-[#B7B0A4]">
-                Enter your 5-digit secondary security PIN for <span className="text-[#F5F0E6]">{status.displayName}</span>
-              </p>
-            </div>
+        ) : (
+          <form onSubmit={handleLoginPin} className="space-y-4">
             <input
               type="password"
               inputMode="numeric"
               maxLength={5}
               autoFocus
+              aria-label="5-digit admin PIN"
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 5))}
               placeholder="•••••"
-              className="w-full h-12 px-4 text-center bg-[#101010] border border-[#39342C] text-xl font-mono tracking-[0.5em] text-[#F5F0E6] focus:border-[#C6A66B] outline-none"
+              className="w-full h-14 px-4 text-center bg-[#101010] border border-[#39342C] text-2xl font-mono tracking-[0.55em] text-[#F5F0E6] focus:border-[#C6A66B] outline-none"
             />
             <button
               type="submit"
-              disabled={verifyingPin}
-              className="w-full py-3.5 bg-[#C6A66B] text-[#101010] text-sm font-medium hover:bg-[#d6b981] transition-colors cursor-pointer"
+              disabled={busy}
+              className="w-full py-3.5 bg-[#C6A66B] text-[#101010] text-sm font-medium hover:bg-[#d6b981] transition-colors disabled:opacity-60 cursor-pointer"
             >
-              {verifyingPin ? 'Verifying…' : 'Unlock Control Centre'}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await logOut();
-                await onRefreshStatus();
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 text-xs text-[#B7B0A4] hover:text-[#F5F0E6] cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign out
+              {busy ? 'Checking…' : 'Unlock'}
             </button>
           </form>
-        )}
-
-        {status.authenticated && !status.isAuthorizedAdmin && !status.canClaimOwner && (
-          <div className="space-y-4 text-center">
-            <p className="text-sm text-[#F5F0E6]">Unauthorized Account</p>
-            <p className="text-xs text-[#B7B0A4] leading-relaxed">
-              <strong className="text-[#F5F0E6]">{status.email}</strong> does not have permission to access Soundarya Control Centre.
-            </p>
-            <button
-              type="button"
-              onClick={async () => {
-                await logOut();
-                await onRefreshStatus();
-              }}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 border border-[#39342C] text-xs text-[#F5F0E6] hover:border-[#C6A66B] cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Switch Account
-            </button>
-          </div>
         )}
       </div>
     </div>

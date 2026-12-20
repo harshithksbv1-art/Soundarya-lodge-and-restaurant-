@@ -8,7 +8,7 @@ import {
   Download,
   AlertTriangle,
 } from 'lucide-react';
-import { authFetch } from '../../lib/firebase.ts';
+import { adminFetch } from '../../lib/adminSession.ts';
 import { buildWhatsAppUrl, type ReservationRecord } from '../../shared/types.ts';
 
 interface AdminBookingsTabProps {
@@ -29,7 +29,7 @@ export function AdminBookingsTab({ reservations, onRefresh, onNotify }: AdminBoo
   async function runAction(id: number, action: 'confirm' | 'reject' | 'cancel' | 'complete') {
     setBusyId(id);
     try {
-      const res = await authFetch(`/api/admin/reservations/${id}/${action}`, {
+      const res = await adminFetch(`/api/admin/reservations/${id}/${action}`, {
         method: 'POST',
         body: JSON.stringify({}),
       });
@@ -49,7 +49,7 @@ export function AdminBookingsTab({ reservations, onRefresh, onNotify }: AdminBoo
 
   async function handleExportCsv() {
     try {
-      const res = await authFetch('/api/admin/export/reservations.csv');
+      const res = await adminFetch('/api/admin/export/reservations.csv');
       if (!res.ok) {
         onNotify('Could not export CSV.', 'err');
         return;

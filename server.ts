@@ -23,7 +23,6 @@ import {
   websiteContent,
 } from './src/db/schema.ts';
 import {
-  checkOwnerEligibility,
   requireAdmin,
   requireAuth,
   type AuthRequest,
@@ -39,12 +38,15 @@ import {
   transitionReservationStatus,
 } from './src/server/bookingEngine.ts';
 import {
+  createAdminSessionToken,
   createRateLimiter,
   csvEscape,
   hashSecretPin,
   isSafeHttpOrRelativeUrl,
   recordAuditLog,
+  timingSafeEqualString,
   validateUploadedImageBase64,
+  verifyAdminSessionToken,
   verifySecretPin,
 } from './src/server/security.ts';
 import { addDaysDateString, todayDateString } from './src/shared/types.ts';
@@ -433,7 +435,7 @@ app.get('/api/public/menu-qr', async (req: Request, res: Response) => {
 });
 
 // =======================================================================
-// AUTH & OWNER SETUP ROUTES
+// 5-DIGIT ADMIN PIN AUTHENTICATION
 // =======================================================================
 app.get('/api/auth/status', async (req: AuthRequest, res: Response) => {
   try {
@@ -443,216 +445,144 @@ app.get('/api/auth/status', async (req: AuthRequest, res: Response) => {
       .where(eq(adminSecuritySettings.id, 'primary'))
       .limit(1);
 
-    const isOwnerClaimed = security?.isOwnerClaimed ?? false;
+    const envPin = process.env['ADMIN_PIN']?.trim() || '';
+    const usingEnvPin = envPin.length > 0;
+    const hasDbPin = Boolean(security?.pinEnabled && security.pinHash && security.pinSalt);
+    const pinConfigured = usingEnvPin || hasDbPin;
+    const canSetupPin = !pinConfigured;
+
     const authHeader = req.headers.authorization;
-
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.json({
-        authenticated: false,
-        email: null,
-        uid: null,
-        role: null,
-        displayName: security?.ownerAdminLabel ?? 'SOUNDARYA ADMIN',
-        isOwnerClaimed,
-        isAuthorizedAdmin: false,
-        canClaimOwner: false,
-        pinEnabled: security?.pinEnabled ?? false,
-        pinLockedUntil: security?.lockedUntil?.toISOString() ?? null,
-      });
-      return;
-    }
-
-    const token = authHeader.slice('Bearer '.length).trim();
-    const { adminAuth } = await import('./src/lib/firebase-admin.ts');
-    let decoded;
-    try {
-      decoded = await adminAuth.verifyIdToken(token);
-    } catch {
-      res.json({
-        authenticated: false,
-        email: null,
-        uid: null,
-        role: null,
-        displayName: security?.ownerAdminLabel ?? 'SOUNDARYA ADMIN',
-        isOwnerClaimed,
-        isAuthorizedAdmin: false,
-        canClaimOwner: false,
-        pinEnabled: security?.pinEnabled ?? false,
-        pinLockedUntil: null,
-      });
-      return;
-    }
-
-    const [userRow] = await db
-      .select()
-      .from(users)
-      .where(eq(users.uid, decoded.uid))
-      .limit(1);
-
-    const isOwnerByRecord = isOwnerClaimed && security?.ownerUid === decoded.uid;
-    const isAdminEmailAllowed = checkOwnerEligibility(decoded.email, isOwnerClaimed);
-    const isAuthorizedAdmin =
-      isOwnerByRecord ||
-      Boolean(userRow && ['owner', 'admin', 'staff'].includes(userRow.role)) ||
-      (Boolean(process.env['ADMIN_EMAILS']) && isAdminEmailAllowed);
-
-    const canClaimOwner = !isOwnerClaimed && isAdminEmailAllowed;
+    const token = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+    const session = token ? verifyAdminSessionToken(token) : null;
 
     res.json({
-      authenticated: true,
-      email: decoded.email ?? null,
-      uid: decoded.uid,
-      role: isOwnerByRecord ? 'owner' : userRow?.role ?? (isAuthorizedAdmin ? 'owner' : 'guest'),
-      displayName: userRow?.displayName ?? security?.ownerAdminLabel ?? 'SOUNDARYA ADMIN',
-      isOwnerClaimed,
-      isAuthorizedAdmin,
-      canClaimOwner,
-      pinEnabled: security?.pinEnabled ?? false,
+      authenticated: Boolean(session),
+      displayName: session?.name ?? security?.ownerAdminLabel ?? 'SOUNDARYA ADMIN',
+      pinConfigured,
+      usingEnvPin,
+      canSetupPin,
       pinLockedUntil: security?.lockedUntil?.toISOString() ?? null,
     });
   } catch (err) {
     console.error('Auth status error:', err);
-    res.status(500).json({ error: 'Unable to check authentication status.' });
+    res.status(500).json({ error: 'Unable to check sign-in status.' });
   }
 });
 
-// Protected One-Time Owner Claim (atomic transaction)
-const ClaimOwnerSchema = z.object({
-  adminDisplayName: z.string().trim().min(2).max(50),
-  optionalPin: z
-    .string()
-    .trim()
-    .regex(/^\d{5}$/, 'Security PIN must be exactly 5 digits.')
-    .optional()
-    .or(z.literal('')),
+// One-time 5-digit PIN setup (blocked once configured or when ADMIN_PIN secret is set)
+const SetupPinSchema = z.object({
+  adminDisplayName: z.string().trim().min(2).max(50).optional(),
+  pin: z.string().trim().regex(/^\d{5}$/, 'PIN must be exactly 5 digits.'),
 });
 
-app.post('/api/auth/claim-owner', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/auth/setup-pin', pinLimiter, async (req: Request, res: Response) => {
   try {
-    const parsed = ClaimOwnerSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Provide an administrator name and optional 5-digit PIN.' });
+    const envPin = process.env['ADMIN_PIN']?.trim() || '';
+    if (envPin.length > 0) {
+      res.status(409).json({
+        error: 'An admin PIN is already configured in environment secrets. Please sign in with it.',
+      });
       return;
     }
 
-    const uid = req.user!.uid;
-    const email = (req.user!.email ?? '').toLowerCase();
-    const upperLabel = parsed.data.adminDisplayName.toUpperCase();
+    const parsed = SetupPinSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please choose a 5-digit number PIN.' });
+      return;
+    }
 
-    const claimed = await db.transaction(async (tx) => {
+    const upperLabel = (parsed.data.adminDisplayName || 'SOUNDARYA ADMIN').toUpperCase();
+
+    await db.transaction(async (tx) => {
       const lock = await tx.execute(
-        sql`SELECT * FROM admin_security_settings WHERE id = 'primary' FOR UPDATE`,
+        sql`SELECT pin_enabled, pin_hash, pin_salt FROM admin_security_settings WHERE id = 'primary' FOR UPDATE`,
       );
-      const sec = lock.rows[0] as
-        | { is_owner_claimed: boolean; owner_uid: string | null }
+      const row = lock.rows[0] as
+        | { pin_enabled: boolean; pin_hash: string | null; pin_salt: string | null }
         | undefined;
 
-      if (sec?.is_owner_claimed) {
-        throw new BookingError('Owner setup has already been completed.', 409);
+      if (row?.pin_enabled && row.pin_hash && row.pin_salt) {
+        throw new BookingError('Admin PIN has already been set. Please sign in with it.', 409);
       }
 
-      if (!checkOwnerEligibility(email, false)) {
-        throw new BookingError('This account is not permitted to claim ownership.', 403);
-      }
-
-      let pinHash: string | null = null;
-      let pinSalt: string | null = null;
-      let pinEnabled = false;
-      if (parsed.data.optionalPin && /^\d{5}$/.test(parsed.data.optionalPin)) {
-        const hashed = hashSecretPin(parsed.data.optionalPin);
-        pinHash = hashed.hash;
-        pinSalt = hashed.salt;
-        pinEnabled = true;
-      }
-
+      const { hash, salt } = hashSecretPin(parsed.data.pin);
       await tx
         .update(adminSecuritySettings)
         .set({
           isOwnerClaimed: true,
-          ownerUid: uid,
           ownerAdminLabel: upperLabel,
-          pinEnabled,
-          pinHash,
-          pinSalt,
+          pinEnabled: true,
+          pinHash: hash,
+          pinSalt: salt,
           failedAttempts: 0,
           lockedUntil: null,
           updatedAt: new Date(),
         })
         .where(eq(adminSecuritySettings.id, 'primary'));
 
-      const [ownerUser] = await tx
-        .insert(users)
-        .values({
-          uid,
-          email,
-          displayName: upperLabel,
-          role: 'owner',
-          lastLoginAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: {
-            email,
-            displayName: upperLabel,
-            role: 'owner',
-            lastLoginAt: new Date(),
-            updatedAt: new Date(),
-          },
-        })
-        .returning();
-
       await tx.insert(auditLogs).values({
-        eventType: 'owner_initialized',
-        actorId: uid,
+        eventType: 'owner_pin_initialized',
+        actorId: 'owner',
         actorLabel: upperLabel,
         recordType: 'security',
         recordId: 'primary',
-        summary: `Owner administration initialized (${upperLabel}) with optional secondary PIN ${pinEnabled ? 'enabled' : 'not set'}.`,
+        summary: `Owner configured 5-digit admin PIN (${upperLabel}).`,
       });
-
-      return { ownerUser, pinEnabled };
     });
 
-    res.status(201).json({
-      success: true,
-      displayName: claimed.ownerUser.displayName,
-      role: claimed.ownerUser.role,
-      pinEnabled: claimed.pinEnabled,
-    });
+    const token = createAdminSessionToken(upperLabel);
+    res.status(201).json({ token, displayName: upperLabel });
   } catch (err) {
     if (err instanceof BookingError) {
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    console.error('Claim owner error:', err);
-    res.status(500).json({ error: 'Unable to complete owner setup right now.' });
+    console.error('Setup PIN error:', err);
+    res.status(500).json({ error: 'Unable to save admin PIN right now.' });
   }
 });
 
-// Secondary 5-digit PIN verification (strictly inside authenticated admin session)
-app.post('/api/admin/security/verify-pin', pinLimiter, requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+// 5-digit PIN sign-in with lockout after 5 failed attempts
+app.post('/api/auth/login-pin', pinLimiter, async (req: Request, res: Response) => {
   try {
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    if (!/^\d{5}$/.test(pin)) {
+      res.status(400).json({ error: 'Enter your 5-digit PIN.' });
+      return;
+    }
+
     const [sec] = await db
       .select()
       .from(adminSecuritySettings)
       .where(eq(adminSecuritySettings.id, 'primary'))
       .limit(1);
 
-    if (!sec || !sec.pinEnabled || !sec.pinHash || !sec.pinSalt) {
-      res.json({ verified: true, pinEnabled: false });
-      return;
-    }
-
-    if (sec.lockedUntil && sec.lockedUntil.getTime() > Date.now()) {
+    if (sec?.lockedUntil && sec.lockedUntil.getTime() > Date.now()) {
       res.status(423).json({
-        error: 'Security PIN is temporarily locked due to repeated failed attempts. Please try again later.',
+        error: 'Too many wrong attempts. Please wait 15 minutes and try again.',
       });
       return;
     }
 
-    if (!verifySecretPin(pin, sec.pinHash, sec.pinSalt)) {
-      const nextAttempts = sec.failedAttempts + 1;
+    const envPin = process.env['ADMIN_PIN']?.trim() || '';
+    const usingEnvPin = envPin.length > 0;
+    const hasDbPin = Boolean(sec?.pinEnabled && sec.pinHash && sec.pinSalt);
+
+    if (!usingEnvPin && !hasDbPin) {
+      res.status(409).json({ error: 'No admin PIN is set yet. Create your 5-digit PIN first.' });
+      return;
+    }
+
+    const valid = usingEnvPin
+      ? timingSafeEqualString(pin, envPin)
+      : verifySecretPin(pin, sec!.pinHash!, sec!.pinSalt!);
+
+    const label = sec?.ownerAdminLabel || 'SOUNDARYA ADMIN';
+
+    if (!valid) {
+      const nextAttempts = (sec?.failedAttempts ?? 0) + 1;
       const shouldLock = nextAttempts >= 5;
       await db
         .update(adminSecuritySettings)
@@ -665,18 +595,18 @@ app.post('/api/admin/security/verify-pin', pinLimiter, requireAuth, requireAdmin
 
       await recordAuditLog({
         eventType: 'login_pin_failed',
-        actorId: req.adminUser!.uid,
-        actorLabel: req.adminUser!.displayName,
+        actorId: 'owner',
+        actorLabel: label,
         recordType: 'security',
         summary: shouldLock
-          ? 'Secondary PIN locked for 15 minutes after 5 failed attempts.'
-          : `Failed secondary PIN attempt (${nextAttempts}/5).`,
+          ? 'Admin PIN locked for 15 minutes after 5 failed attempts.'
+          : `Failed admin PIN attempt (${nextAttempts}/5).`,
       });
 
       res.status(401).json({
         error: shouldLock
-          ? 'Too many incorrect PIN attempts. Locked for 15 minutes.'
-          : `Incorrect PIN (${5 - nextAttempts} attempts remaining).`,
+          ? 'Too many incorrect attempts. Locked for 15 minutes.'
+          : `Incorrect PIN (${5 - nextAttempts} attempts left).`,
       });
       return;
     }
@@ -688,16 +618,17 @@ app.post('/api/admin/security/verify-pin', pinLimiter, requireAuth, requireAdmin
 
     await recordAuditLog({
       eventType: 'login_success',
-      actorId: req.adminUser!.uid,
-      actorLabel: req.adminUser!.displayName,
+      actorId: 'owner',
+      actorLabel: label,
       recordType: 'security',
-      summary: 'Administrator verified secondary PIN for Control Centre access.',
+      summary: 'Owner unlocked Control Centre using 5-digit PIN.',
     });
 
-    res.json({ verified: true, pinEnabled: true });
+    const token = createAdminSessionToken(label);
+    res.json({ token, displayName: label });
   } catch (err) {
-    console.error('PIN verification error:', err);
-    res.status(500).json({ error: 'PIN verification failed.' });
+    console.error('PIN login error:', err);
+    res.status(500).json({ error: 'Sign-in failed. Please try again.' });
   }
 });
 
@@ -1526,7 +1457,15 @@ app.get('/api/admin/settings', requireAuth, requireAdmin, async (_req: AuthReque
       .from(adminSecuritySettings)
       .where(eq(adminSecuritySettings.id, 'primary'))
       .limit(1);
-    res.json({ settings, security });
+    res.json({
+      settings,
+      security: security
+        ? {
+            ...security,
+            usingEnvPin: Boolean(process.env['ADMIN_PIN']?.trim()),
+          }
+        : null,
+    });
   } catch (err) {
     console.error('Admin settings error:', err);
     res.status(500).json({ error: 'Unable to load settings.' });
@@ -1579,33 +1518,82 @@ app.patch('/api/admin/settings', requireAuth, requireAdmin, async (req: AuthRequ
   }
 });
 
-// --- Admin Security Profile & Optional PIN ---
+// --- Admin Display Label & 5-Digit PIN Reset ---
 const SecurityUpdateSchema = z.object({
   ownerAdminLabel: z.string().trim().min(2).max(50).optional(),
+  currentPin: z
+    .string()
+    .trim()
+    .regex(/^\d{5}$/, 'Current PIN must be exactly 5 digits.')
+    .optional(),
   newPin: z
     .string()
     .trim()
-    .regex(/^\d{5}$/, 'PIN must be exactly 5 digits.')
+    .regex(/^\d{5}$/, 'New PIN must be exactly 5 digits.')
     .optional(),
-  disablePin: z.boolean().optional(),
 });
 
-app.patch('/api/admin/security', requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+app.patch('/api/admin/security', pinLimiter, requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const parsed = SecurityUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Provide a valid admin name or 5-digit PIN.' });
+      res.status(400).json({ error: 'Provide a valid name and exact 5-digit PIN values.' });
       return;
+    }
+
+    const usingEnvPin = Boolean(process.env['ADMIN_PIN']?.trim());
+    if (parsed.data.newPin && usingEnvPin) {
+      res.status(409).json({
+        error: 'Your PIN is managed by the ADMIN_PIN secret in app settings. Update it there.',
+      });
+      return;
+    }
+
+    if (parsed.data.newPin) {
+      const [sec] = await db
+        .select()
+        .from(adminSecuritySettings)
+        .where(eq(adminSecuritySettings.id, 'primary'))
+        .limit(1);
+
+      if (sec?.lockedUntil && sec.lockedUntil.getTime() > Date.now()) {
+        res.status(423).json({
+          error: 'Too many wrong attempts. Please wait 15 minutes before resetting your PIN.',
+        });
+        return;
+      }
+
+      if (sec?.pinEnabled && sec.pinHash && sec.pinSalt) {
+        if (!parsed.data.currentPin) {
+          res.status(400).json({ error: 'Enter your current 5-digit PIN to reset it.' });
+          return;
+        }
+        const ok = verifySecretPin(parsed.data.currentPin, sec.pinHash, sec.pinSalt);
+        if (!ok) {
+          const nextAttempts = sec.failedAttempts + 1;
+          const shouldLock = nextAttempts >= 5;
+          await db
+            .update(adminSecuritySettings)
+            .set({
+              failedAttempts: nextAttempts,
+              lockedUntil: shouldLock ? new Date(Date.now() + 15 * 60_000) : null,
+              updatedAt: new Date(),
+            })
+            .where(eq(adminSecuritySettings.id, 'primary'));
+
+          res.status(401).json({
+            error: shouldLock
+              ? 'Too many incorrect attempts. Locked for 15 minutes.'
+              : `Current PIN is incorrect (${5 - nextAttempts} attempts left).`,
+          });
+          return;
+        }
+      }
     }
 
     const updates: Record<string, unknown> = { updatedAt: new Date() };
     if (parsed.data.ownerAdminLabel) {
-      const upper = parsed.data.ownerAdminLabel.toUpperCase();
-      updates.ownerAdminLabel = upper;
-      await db
-        .update(users)
-        .set({ displayName: upper, updatedAt: new Date() })
-        .where(eq(users.uid, req.adminUser!.uid));
+      updates.ownerAdminLabel = parsed.data.ownerAdminLabel.toUpperCase();
     }
     if (parsed.data.newPin) {
       const { hash, salt } = hashSecretPin(parsed.data.newPin);
@@ -1614,10 +1602,6 @@ app.patch('/api/admin/security', requireAuth, requireAdmin, async (req: AuthRequ
       updates.pinEnabled = true;
       updates.failedAttempts = 0;
       updates.lockedUntil = null;
-    } else if (parsed.data.disablePin) {
-      updates.pinHash = null;
-      updates.pinSalt = null;
-      updates.pinEnabled = false;
     }
 
     const [updated] = await db
@@ -1632,17 +1616,20 @@ app.patch('/api/admin/security', requireAuth, requireAdmin, async (req: AuthRequ
 
     await recordAuditLog({
       eventType: 'security_settings_updated',
-      actorId: req.adminUser!.uid,
+      actorId: 'owner',
       actorLabel: updated.ownerAdminLabel,
       recordType: 'security',
       recordId: 'primary',
-      summary: 'Updated administrator display label or secondary PIN preference.',
+      summary: parsed.data.newPin
+        ? 'Reset 5-digit admin PIN from Settings.'
+        : 'Updated administrator display name.',
     });
 
-    res.json({ security: updated });
+    const token = createAdminSessionToken(updated.ownerAdminLabel);
+    res.json({ security: { ...updated, usingEnvPin }, token });
   } catch (err) {
     console.error('Security update error:', err);
-    res.status(500).json({ error: 'Unable to update security settings.' });
+    res.status(500).json({ error: 'Unable to reset PIN settings.' });
   }
 });
 

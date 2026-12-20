@@ -33,6 +33,58 @@ export function createRateLimiter(maxRequests: number, windowMs: number, keyPref
   };
 }
 
+const SESSION_SECRET = process.env['SESSION_SECRET'] || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+export function timingSafeEqualString(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function createAdminSessionToken(displayName: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: 'owner',
+      name: displayName.toUpperCase(),
+      exp: Date.now() + SESSION_TTL_MS,
+    }),
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyAdminSessionToken(
+  token: string,
+): { sub: string; name: string; exp: number } | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payload, providedSig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_SECRET)
+      .update(payload)
+      .digest('base64url');
+    if (!timingSafeEqualString(providedSig, expectedSig)) return null;
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      sub?: string;
+      name?: string;
+      exp?: number;
+    };
+    if (decoded.sub !== 'owner' || !decoded.exp || decoded.exp <= Date.now()) {
+      return null;
+    }
+    return {
+      sub: decoded.sub,
+      name: decoded.name || 'SOUNDARYA ADMIN',
+      exp: decoded.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function hashSecretPin(pin: string): { hash: string; salt: string } {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(pin, salt, 64).toString('hex');

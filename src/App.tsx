@@ -8,6 +8,7 @@ import {
   type RoutePath,
 } from './components/ui/NavbarFooter.tsx';
 import { HomePage } from './pages/HomePage.tsx';
+import { clearAdminToken } from './lib/adminSession.ts';
 
 // Lazy-load secondary pages & admin console so initial bundle stays tiny and fast everywhere
 const GrandLodgePage = lazy(() =>
@@ -105,7 +106,7 @@ export default function App() {
     normalizePath(window.location.pathname),
   );
   const [adminInitialTab, setAdminInitialTab] = useState<
-    'overview' | 'content' | 'rooms' | 'bookings' | 'menu' | 'business'
+    'overview' | 'bookings' | 'rooms' | 'menu' | 'settings'
   >('overview');
   const [siteData, setSiteData] = useState<PublicSitePayload>(
     () => readCachedSite() ?? INITIAL_SHELL_DATA,
@@ -158,12 +159,14 @@ export default function App() {
   }, []);
 
   const openAdmin = useCallback(() => {
+    clearAdminToken();
     setAdminInitialTab('overview');
     navigate('/admin');
   }, [navigate]);
 
   const openQuickEdit = useCallback(() => {
-    setAdminInitialTab('content');
+    clearAdminToken();
+    setAdminInitialTab('settings');
     navigate('/admin');
   }, [navigate]);
 
@@ -172,7 +175,10 @@ export default function App() {
       <Suspense fallback={<RouteFallback />}>
         <ControlCentre
           initialTab={adminInitialTab}
-          onExit={() => navigate('/')}
+          onExit={() => {
+            clearAdminToken();
+            navigate('/');
+          }}
           onPublicDataChanged={() => loadSite(true)}
         />
       </Suspense>
